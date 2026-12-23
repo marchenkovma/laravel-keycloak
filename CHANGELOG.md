@@ -1,6 +1,15 @@
 # Release Notes
 
-## [Unreleased](https://github.com/marchenkovma/laravel-keycloak/compare/v0.6.0...HEAD)
+## [Unreleased](https://github.com/marchenkovma/laravel-keycloak/compare/v0.7.0...HEAD)
+
+## [v0.7.0](https://github.com/marchenkovma/laravel-keycloak/compare/v0.6.0...v0.7.0) - 2026-12-23
+
+Требования прежние: PHP 8.4+ с расширением openssl, Laravel 13. Несовместимых изменений нет: слушатель `SignInFailed` необязателен.
+
+### Вход пользователей
+
+- Использованный или просроченный код входа (`invalid_grant`) уводит на `on_failure` с `auth_notice = session_expired` вместо ответа 500. Постоянные отказы Keycloak по-прежнему дают 500.
+- Событие `SignInFailed` с причиной (`SignInFailure`) на каждый неудавшийся вход: для журнала безопасности проекта, см. README, раздел «Переадресации».
 
 ## [v0.6.0](https://github.com/marchenkovma/laravel-keycloak/compare/v0.5.1...v0.6.0) - 2026-11-25
 
