@@ -3,6 +3,9 @@
 declare(strict_types=1);
 
 use Firebase\JWT\JWT;
+use GuzzleHttp\Exception\ClientException;
+use GuzzleHttp\Psr7\Request as PsrRequest;
+use GuzzleHttp\Psr7\Response as PsrResponse;
 use Illuminate\Contracts\Auth\Authenticatable;
 use Laravel\Socialite\Facades\Socialite;
 use Laravel\Socialite\Two\InvalidStateException;
@@ -46,6 +49,17 @@ function staleKeycloakState(): void
 {
     $driver = Mockery::mock();
     $driver->shouldReceive('enablePKCE->user')->andThrow(new InvalidStateException);
+    Socialite::shouldReceive('driver')->with('keycloak')->andReturn($driver);
+}
+
+function failingKeycloakExchange(int $status, string $error): void
+{
+    $driver = Mockery::mock();
+    $driver->shouldReceive('enablePKCE->user')->andThrow(new ClientException(
+        "Keycloak: {$error}",
+        new PsrRequest('POST', 'https://keycloak.test/token'),
+        new PsrResponse($status, [], (string) json_encode(['error' => $error])),
+    ));
     Socialite::shouldReceive('driver')->with('keycloak')->andReturn($driver);
 }
 

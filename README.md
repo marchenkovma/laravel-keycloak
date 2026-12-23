@@ -142,9 +142,20 @@ Route::middleware(['auth', 'keycloak.role:admin'])->group(...);  // только
 
 В сессии остаётся flash `auth_notice`, по которому страница может объяснить, что произошло:
 
-- `session_expired`: форма входа провисела дольше жизни сессии;
+- `session_expired`: форма входа провисела дольше жизни сессии, или код входа уже использован либо просрочен;
 - `login_failed`: Keycloak вернул `error` вместо кода, например пользователь отменил вход;
 - `signed_out`: пользователь вышел.
+
+О каждом неудавшемся входе пакет сообщает событием `Marchenkovma\LaravelKeycloak\Events\SignInFailed`, причина лежит в `$event->reason` (enum `SignInFailure`): `stale_state`, `spent_code`, `not_completed`, `no_role`, `keycloak_error`. Слушатель проекта пишет её в журнал безопасности:
+
+```php
+public function handle(SignInFailed $event): void
+{
+    Log::channel('security')->warning('login_failed', ['reason' => $event->reason->value]);
+}
+```
+
+Удавшийся вход и выход сообщают обычные события Laravel `Login` и `Logout`. При `keycloak_error` (Keycloak недоступен, сменён секрет клиента) исключение уходит дальше, и пользователь видит 500.
 
 Выход идёт на end_session Keycloak с `id_token_hint`. Для Inertia-запроса (заголовок `X-Inertia`) пакет отвечает `409` с `X-Inertia-Location`, иначе обычным redirect.
 

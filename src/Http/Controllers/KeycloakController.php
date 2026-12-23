@@ -4,8 +4,11 @@ declare(strict_types=1);
 
 namespace Marchenkovma\LaravelKeycloak\Http\Controllers;
 
+use GuzzleHttp\Exception\ClientException;
+use GuzzleHttp\Exception\GuzzleException;
 use Illuminate\Contracts\Auth\Authenticatable;
 use Illuminate\Contracts\Config\Repository as Config;
+use Illuminate\Contracts\Events\Dispatcher;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\Http\Response;
@@ -15,6 +18,8 @@ use Laravel\Socialite\Facades\Socialite;
 use Laravel\Socialite\Two\InvalidStateException;
 use Laravel\Socialite\Two\User as OAuthUser;
 use Marchenkovma\LaravelKeycloak\Contracts\ResolvesKeycloakUser;
+use Marchenkovma\LaravelKeycloak\Enums\SignInFailure;
+use Marchenkovma\LaravelKeycloak\Events\SignInFailed;
 use Marchenkovma\LaravelKeycloak\Keycloak;
 use SocialiteProviders\Keycloak\Provider as KeycloakProvider;
 use Symfony\Component\HttpFoundation\RedirectResponse as SymfonyRedirectResponse;
@@ -32,6 +37,7 @@ class KeycloakController
         private readonly Keycloak $keycloak,
         private readonly ResolvesKeycloakUser $users,
         private readonly Config $config,
+        private readonly Dispatcher $events,
     ) {}
 
     public function login(Request $request): SymfonyRedirectResponse
@@ -51,7 +57,7 @@ class KeycloakController
         // Keycloak вернул error вместо code (пользователь отменил вход, прервал
         // required action): обмен кода на токен не состоится, Socialite не нужен
         if ($request->filled('error') || ! $request->filled('code')) {
-            return $this->failed('login_failed');
+            return $this->failed('login_failed', SignInFailure::NotCompleted);
         }
 
         /** @var KeycloakProvider $driver */
@@ -62,12 +68,32 @@ class KeycloakController
         } catch (InvalidStateException) {
             // state из ответа Keycloak не нашёлся в сессии: форму входа
             // держали открытой дольше жизни сессии или обновили callback
-            return $this->failed('session_expired');
+            return $this->failed('session_expired', SignInFailure::StaleState);
+        } catch (ClientException $e) {
+            // Код одноразовый и живёт недолго: повтор callback или медленный
+            // вход дают invalid_grant, и вход надо начать заново. Остальные
+            // отказы постоянные (сменён секрет, удалён клиент): они уходят
+            // наверх, иначе живая SSO-сессия зациклила бы вход молча
+            if ($this->isSpentCode($e)) {
+                return $this->failed('session_expired', SignInFailure::SpentCode);
+            }
+
+            $this->report(SignInFailure::KeycloakError);
+
+            throw $e;
+        } catch (GuzzleException $e) {
+            $this->report(SignInFailure::KeycloakError);
+
+            throw $e;
         }
 
         $role = $this->keycloak->roleFor($oidcUser->getRaw());
 
-        abort_if($role === null, 403, __('keycloak::messages.denied'));
+        if ($role === null) {
+            $this->report(SignInFailure::NoRole);
+
+            abort(403, __('keycloak::messages.denied'));
+        }
 
         // id_token нужен для id_token_hint при выходе; на фронт не отдаётся
         $idToken = $oidcUser->accessTokenResponseBody['id_token'] ?? null;
@@ -135,11 +161,25 @@ class KeycloakController
     }
 
     // Страница on_failure, без неё after_logout, с flash auth_notice для текста причины
-    private function failed(string $notice): RedirectResponse
+    private function failed(string $notice, SignInFailure $reason): RedirectResponse
     {
+        $this->report($reason);
+
         return redirect()
             ->route($this->stringConfig('web.redirects.on_failure') ?: $this->stringConfig('web.redirects.after_logout'))
             ->with('auth_notice', $notice);
+    }
+
+    private function report(SignInFailure $reason): void
+    {
+        $this->events->dispatch(new SignInFailed($reason));
+    }
+
+    private function isSpentCode(ClientException $e): bool
+    {
+        $payload = json_decode((string) $e->getResponse()->getBody(), true);
+
+        return is_array($payload) && ($payload['error'] ?? null) === 'invalid_grant';
     }
 
     private function stringConfig(string $key): string

@@ -9,6 +9,8 @@ use Illuminate\Support\Facades\Event;
 use Illuminate\Support\Facades\Route;
 use Laravel\Socialite\Facades\Socialite;
 use Marchenkovma\LaravelKeycloak\Contracts\ResolvesKeycloakUser;
+use Marchenkovma\LaravelKeycloak\Enums\SignInFailure;
+use Marchenkovma\LaravelKeycloak\Events\SignInFailed;
 use Marchenkovma\LaravelKeycloak\Facades\Keycloak;
 use Workbench\App\Models\User;
 
@@ -220,6 +222,50 @@ describe('callback', function () {
         staleKeycloakState();
 
         $this->get(route('auth.callback').'?state=old&code=x')->assertRedirect(route('welcome'));
+    });
+
+    it('a spent or expired code redirects to on_failure instead of 500', function () {
+        config(['keycloak.web.redirects.on_failure' => 'welcome']);
+        failingKeycloakExchange(400, 'invalid_grant');
+
+        $this->get(route('auth.callback').'?code=x&state=y')
+            ->assertRedirect(route('welcome'))
+            ->assertSessionHas('auth_notice', 'session_expired');
+
+        $this->assertGuest();
+    });
+
+    it('a permanent Keycloak failure stays loud', function () {
+        failingKeycloakExchange(401, 'invalid_client');
+
+        $this->get(route('auth.callback').'?code=x&state=y')->assertStatus(500);
+
+        $this->assertGuest();
+    });
+
+    it('reports why a sign-in failed', function (Closure $arrange, string $query, SignInFailure $reason) {
+        Event::fake([SignInFailed::class]);
+        $arrange();
+
+        $this->get(route('auth.callback').$query);
+
+        Event::assertDispatchedTimes(SignInFailed::class, 1);
+        Event::assertDispatched(SignInFailed::class, fn (SignInFailed $event): bool => $event->reason === $reason);
+    })->with([
+        'stale state' => [fn () => staleKeycloakState(), '?code=x&state=old', SignInFailure::StaleState],
+        'spent code' => [fn () => failingKeycloakExchange(400, 'invalid_grant'), '?code=x&state=y', SignInFailure::SpentCode],
+        'Keycloak failure' => [fn () => failingKeycloakExchange(401, 'invalid_client'), '?code=x&state=y', SignInFailure::KeycloakError],
+        'no code' => [fn () => null, '?error=access_denied&state=y', SignInFailure::NotCompleted],
+        'no role' => [fn () => fakeKeycloakUser(groups: ['/other']), '?code=x&state=y', SignInFailure::NoRole],
+    ]);
+
+    it('reports nothing when the sign-in succeeds', function () {
+        Event::fake([SignInFailed::class]);
+        fakeKeycloakUser(groups: ['/apps/my-app/user']);
+
+        $this->get(route('auth.callback').'?code=x&state=y')->assertRedirect(route('home'));
+
+        Event::assertNotDispatched(SignInFailed::class);
     });
 
     it('Keycloak returned error instead of code: on_failure with auth_notice, Socialite is not called', function () {

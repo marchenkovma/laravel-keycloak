@@ -142,9 +142,20 @@ Route::middleware(['auth', 'keycloak.role:admin'])->group(...);  // admin only
 
 The session keeps an `auth_notice` flash so the page can explain what happened:
 
-- `session_expired`: the login form stayed open longer than the session lived;
+- `session_expired`: the login form stayed open longer than the session lived, or the login code was already used or has expired;
 - `login_failed`: Keycloak returned `error` instead of a code, e.g. the user cancelled the login;
 - `signed_out`: the user signed out.
+
+Every failed login dispatches the `Marchenkovma\LaravelKeycloak\Events\SignInFailed` event with the cause in `$event->reason` (the `SignInFailure` enum): `stale_state`, `spent_code`, `not_completed`, `no_role`, `keycloak_error`. A project listener writes it to the security log:
+
+```php
+public function handle(SignInFailed $event): void
+{
+    Log::channel('security')->warning('login_failed', ['reason' => $event->reason->value]);
+}
+```
+
+Successful logins and logouts are reported by the regular Laravel `Login` and `Logout` events. On `keycloak_error` (Keycloak is unreachable, the client secret has changed) the exception is rethrown and the user sees a 500.
 
 Logout goes to the Keycloak end_session endpoint with `id_token_hint`. For an Inertia request (`X-Inertia` header) the package responds with `409` and `X-Inertia-Location`, otherwise with a regular redirect.
 
